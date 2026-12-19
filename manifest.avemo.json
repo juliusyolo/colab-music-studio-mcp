@@ -1,0 +1,401 @@
+{
+  "schemaVersion": "1",
+  "slug": "colab-music-studio",
+  "version": "1.0.0",
+  "name": "Colab Music & SFX Studio",
+  "summary": "Universal MCP service for open-source AI music, video-to-audio Foley/SFX & stem separation on Google Colab GPUs: MusicGen, ACE-Step 3.5B, Stable Audio Open, MMAudio, AudioLDM2 & Demucs v4.",
+  "description": "Run mainstream open-source AI Music & Song Generation, Video-to-Audio Synchronized Foley / Sound Effects, and Audio Stem Separation models on Google Colab GPUs from any environment (macOS, Linux, or Windows) with zero local cloning.\n\n### 3 Core Audio Modalities in One Unified Service\n- **Music & Song Generation (`music_generate`)**: `musicgen-small`, `musicgen-medium`, `musicgen-large`, `musicgen-stereo-medium` (32kHz stereo), `musicgen-melody` (audio melody conditioning via `ref_audio`), `ace-step-v1-3.5b` (ungated full songs with `lyrics` or `[instrumental]` up to 180s at 48kHz stereo), `stable-audio-open` (44.1kHz stereo up to 47s, gated HF token), `custom-music` — exports `.wav/.mp3/.flac/.ogg`.\n- **Video-to-Audio & SFX (`sfx_generate`)**: `audioldm2-large`, `audioldm2-music` (fast ungated SFX & ambient beds), `mmaudio-large-44k-v2`, `mmaudio-medium-44k` (synchronized Video-to-Audio Foley + Text-to-SFX at 44.1kHz with optional `mux_video=true` synced `.mp4` export), `custom-sfx`.\n- **Audio Stem Separation (`audio_separate`)**: Demucs v4 `htdemucs`, `htdemucs_ft`, `htdemucs_6s` (6 stems incl. `guitar` & `piano`), `mdx_extra` — accepts audio or video (`.wav/.mp3/.m4a/.flac/.ogg/.mp4`) and downloads all separated stems (4-stem, 6-stem, or two-stem `vocals` / `no_vocals` karaoke).\n\n### One-Time Prerequisites\n1. Install [uv](https://docs.astral.sh/uv/) (`uvx` in PATH). `google-colab-cli` is bundled automatically.\n2. Sign in to Google Colab once in a terminal: `uvx --from google-colab-cli colab --auth oauth2 sessions`.\n3. MusicGen, ACE-Step v1 3.5B, AudioLDM2, MMAudio, and Demucs v4 are ungated and work without an `HF_TOKEN` (provide `hfToken` only for `stable-audio-open` or gated custom repos).",
+  "category": "automation",
+  "tags": [
+    "music",
+    "sfx",
+    "video-to-audio",
+    "stem-separation",
+    "musicgen",
+    "ace-step",
+    "mmaudio",
+    "demucs",
+    "google-colab",
+    "mcp"
+  ],
+  "homepageUrl": "https://github.com/juliusyolo/colab-music-studio-mcp",
+  "docsUrl": "https://github.com/juliusyolo/colab-music-studio-mcp#readme",
+  "driver": {
+    "kind": "mcp",
+    "transport": "stdio",
+    "command": "uvx",
+    "timeoutMs": 120000,
+    "args": [
+      "--quiet",
+      "--from",
+      "git+https://github.com/juliusyolo/colab-music-studio-mcp@v1.0.0",
+      "colab-music-studio-mcp"
+    ],
+    "env": {
+      "COLAB_MUSIC_MODEL": "{{config.defaultMusicModel}}",
+      "COLAB_SFX_MODEL": "{{config.defaultSfxModel}}",
+      "COLAB_SEPARATE_MODEL": "{{config.defaultSeparateModel}}",
+      "COLAB_MUSIC_SESSION": "{{config.sessionName}}",
+      "COLAB_GPU": "{{config.defaultGpu}}",
+      "COLAB_HIGH_MEM": "{{config.highMem}}",
+      "COLAB_GPU_FALLBACK_ORDER": "{{config.gpuFallbackOrder}}",
+      "COLAB_MUSIC_OUTPUT_DIR": "{{config.outputDir}}",
+      "COLAB_AUTH_MODE": "{{config.authMode}}",
+      "HF_TOKEN": "{{secret.hfToken}}"
+    }
+  },
+  "configSchema": {
+    "defaultMusicModel": {
+      "label": "Default Music Model",
+      "description": "Default Music & Song Generation preset used when `model` is omitted in `music_generate`.",
+      "type": "string",
+      "enum": [
+        "musicgen-small",
+        "musicgen-medium",
+        "musicgen-large",
+        "musicgen-stereo-medium",
+        "musicgen-melody",
+        "ace-step-v1-3.5b",
+        "stable-audio-open",
+        "custom-music",
+        "demo"
+      ],
+      "required": false,
+      "defaultValue": "musicgen-medium"
+    },
+    "defaultSfxModel": {
+      "label": "Default SFX Model",
+      "description": "Default Text-to-SFX preset used when `model` and `video_path` are omitted in `sfx_generate` (Video-to-Audio auto-selects `mmaudio-large-44k-v2`).",
+      "type": "string",
+      "enum": [
+        "audioldm2-large",
+        "audioldm2-music",
+        "mmaudio-large-44k-v2",
+        "mmaudio-medium-44k",
+        "custom-sfx",
+        "demo"
+      ],
+      "required": false,
+      "defaultValue": "audioldm2-large"
+    },
+    "defaultSeparateModel": {
+      "label": "Default Stem Separation Model",
+      "description": "Default Demucs v4 preset used when `model` is omitted in `audio_separate`.",
+      "type": "string",
+      "enum": [
+        "htdemucs",
+        "htdemucs_ft",
+        "htdemucs_6s",
+        "mdx_extra",
+        "demo"
+      ],
+      "required": false,
+      "defaultValue": "htdemucs"
+    },
+    "defaultGpu": {
+      "label": "Default GPU",
+      "description": "Preferred Colab GPU: AUTO (smart capacity fallback L4 -> A100 -> T4), H100, A100, L4, G4, T4, or CPU.",
+      "type": "string",
+      "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"],
+      "required": false,
+      "defaultValue": "AUTO"
+    },
+    "highMem": {
+      "label": "High-RAM Runtime",
+      "description": "Prefer High-RAM Colab runtime (recommended for ACE-Step 3.5B, MusicGen Large, and MMAudio).",
+      "type": "boolean",
+      "required": false,
+      "defaultValue": true
+    },
+    "gpuFallbackOrder": {
+      "label": "AUTO GPU Fallback Order",
+      "description": "Comma-separated GPU:hm fallback list walked on Colab HTTP 503 capacity errors.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "L4:hm,L4,A100:hm,T4:hm,T4"
+    },
+    "sessionName": {
+      "label": "Session Name",
+      "description": "Persistent Colab session name reused to keep downloaded music/SFX/Demucs models warm.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "colab-music-studio"
+    },
+    "outputDir": {
+      "label": "Output Directory",
+      "description": "Local directory where generated tracks, SFX, muxed videos, and separated stems are saved.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "~/colab-music-outputs"
+    },
+    "authMode": {
+      "label": "Colab Auth Mode",
+      "description": "Google Colab CLI auth mode: oauth2 (browser sign-in) or adc (gcloud ADC).",
+      "type": "string",
+      "enum": ["oauth2", "adc"],
+      "required": false,
+      "defaultValue": "oauth2"
+    }
+  },
+  "secretsSchema": {
+    "hfToken": {
+      "label": "Hugging Face Token (HF_TOKEN)",
+      "description": "Optional Read Token (only needed for gated `stable-audio-open` or gated custom HF repos; MusicGen, ACE-Step, AudioLDM2, MMAudio & Demucs are ungated).",
+      "required": false
+    }
+  },
+  "actions": [
+    {
+      "name": "music_list_models",
+      "description": "List built-in open-source Music Generation, Video-to-Audio/SFX, and Stem Separation models (optionally filtered by task).",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task": { "type": "string", "enum": ["all", "music", "sfx", "separate"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "music_doctor",
+      "description": "Check Colab CLI, OAuth/ADC login, Compute Units balance, HF_TOKEN, and setup steps.",
+      "risk": "read",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "name": "music_sessions",
+      "description": "List all active Google Colab sessions.",
+      "risk": "read",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "name": "music_status",
+      "description": "Check Colab session status, Compute Units balance, and optional remote GPU/model cache probe.",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_name": { "type": "string" },
+          "probe_remote": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "music_start_session",
+      "description": "Provision or reuse a persistent Colab GPU VM (AUTO capacity fallback) and optionally pre-install base audio dependencies.",
+      "risk": "write",
+      "timeoutMs": 300000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_name": { "type": "string" },
+          "gpu": { "type": "string", "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"] },
+          "high_mem": { "type": "boolean" },
+          "model": {
+            "type": "string",
+            "enum": [
+              "musicgen-small",
+              "musicgen-medium",
+              "musicgen-large",
+              "musicgen-stereo-medium",
+              "musicgen-melody",
+              "ace-step-v1-3.5b",
+              "stable-audio-open",
+              "custom-music",
+              "audioldm2-large",
+              "audioldm2-music",
+              "mmaudio-large-44k-v2",
+              "mmaudio-medium-44k",
+              "custom-sfx",
+              "htdemucs",
+              "htdemucs_ft",
+              "htdemucs_6s",
+              "mdx_extra",
+              "demo"
+            ]
+          },
+          "warmup": { "type": "boolean" },
+          "force_recreate": { "type": "boolean" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "music_generate",
+      "description": "Music & Song Generation: compose instrumental tracks, melody-conditioned audio, or full songs with lyrics on Google Colab using MusicGen, ACE-Step v1 3.5B, Stable Audio Open 1.0, or custom HF music models.",
+      "risk": "write",
+      "timeoutMs": 600000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "prompt": { "type": "string", "minLength": 1 },
+          "model": {
+            "type": "string",
+            "enum": [
+              "musicgen-small",
+              "musicgen-medium",
+              "musicgen-large",
+              "musicgen-stereo-medium",
+              "musicgen-melody",
+              "ace-step-v1-3.5b",
+              "stable-audio-open",
+              "custom-music",
+              "demo"
+            ]
+          },
+          "model_id": { "type": "string" },
+          "lyrics": { "type": "string" },
+          "negative_prompt": { "type": "string" },
+          "duration_seconds": { "type": "number", "minimum": 1, "maximum": 180 },
+          "ref_audio": { "type": "string" },
+          "guidance_scale": { "type": "number", "minimum": 0, "maximum": 30 },
+          "steps": { "type": "integer", "minimum": 5, "maximum": 250 },
+          "top_k": { "type": "integer", "minimum": 1, "maximum": 2000 },
+          "top_p": { "type": "number", "minimum": 0, "maximum": 1 },
+          "temperature": { "type": "number", "minimum": 0, "maximum": 2.5 },
+          "seed": { "type": "integer" },
+          "bpm": { "type": "integer", "minimum": 40, "maximum": 240 },
+          "dtype": { "type": "string", "enum": ["auto", "bfloat16", "float16", "float32"] },
+          "output_format": { "type": "string", "enum": ["wav", "mp3", "flac", "ogg"] },
+          "output_dir": { "type": "string" },
+          "output_name": { "type": "string" },
+          "session_name": { "type": "string" },
+          "gpu": { "type": "string", "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"] },
+          "extra_params": { "type": "object" },
+          "reload_model": { "type": "boolean" },
+          "stop_after": { "type": "boolean" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sfx_generate",
+      "description": "Video-to-Audio & Sound Effects (SFX / Foley): generate sound effects or synchronized Video-to-Audio Foley using AudioLDM2 or MMAudio, with optional synced MP4 muxing.",
+      "risk": "write",
+      "timeoutMs": 600000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "prompt": { "type": "string" },
+          "negative_prompt": { "type": "string" },
+          "video_path": { "type": "string" },
+          "mux_video": { "type": "boolean" },
+          "model": {
+            "type": "string",
+            "enum": [
+              "audioldm2-large",
+              "audioldm2-music",
+              "mmaudio-large-44k-v2",
+              "mmaudio-medium-44k",
+              "custom-sfx",
+              "demo"
+            ]
+          },
+          "model_id": { "type": "string" },
+          "duration_seconds": { "type": "number", "minimum": 1, "maximum": 30 },
+          "steps": { "type": "integer", "minimum": 5, "maximum": 200 },
+          "guidance_scale": { "type": "number", "minimum": 0, "maximum": 20 },
+          "seed": { "type": "integer" },
+          "dtype": { "type": "string", "enum": ["auto", "bfloat16", "float16", "float32"] },
+          "output_format": { "type": "string", "enum": ["wav", "mp3", "flac", "ogg"] },
+          "output_dir": { "type": "string" },
+          "output_name": { "type": "string" },
+          "session_name": { "type": "string" },
+          "gpu": { "type": "string", "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"] },
+          "extra_params": { "type": "object" },
+          "reload_model": { "type": "boolean" },
+          "stop_after": { "type": "boolean" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "audio_separate",
+      "description": "Audio Stem Separation (Demucs v4): separate audio or video into 4 stems, 6 stems, or vocal/karaoke tracks on Google Colab and download all stem files locally.",
+      "risk": "write",
+      "timeoutMs": 600000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "audio_path": { "type": "string", "minLength": 1 },
+          "model": {
+            "type": "string",
+            "enum": ["htdemucs", "htdemucs_ft", "htdemucs_6s", "mdx_extra", "demo"]
+          },
+          "stems": {
+            "oneOf": [
+              { "type": "string" },
+              { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+            ]
+          },
+          "shifts": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "overlap": { "type": "number", "minimum": 0.1, "maximum": 0.5 },
+          "output_format": { "type": "string", "enum": ["wav", "mp3", "flac"] },
+          "output_dir": { "type": "string" },
+          "output_name": { "type": "string" },
+          "session_name": { "type": "string" },
+          "gpu": { "type": "string", "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"] },
+          "reload_model": { "type": "boolean" },
+          "stop_after": { "type": "boolean" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "required": ["audio_path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "music_job_status",
+      "description": "Poll a running background music/SFX/stem job (waiting up to wait_seconds) or list recent jobs if job_id is omitted.",
+      "risk": "read",
+      "timeoutMs": 120000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "job_id": { "type": "string" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "music_job_cancel",
+      "description": "Cancel a running local background music/SFX/stem job process by job_id.",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "job_id": { "type": "string" } },
+        "required": ["job_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "music_restart_kernel",
+      "description": "Restart the remote Colab kernel to clear VRAM and cached music/audio models without terminating the VM.",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "session_name": { "type": "string" } },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "music_stop_session",
+      "description": "Terminate one or all active Colab GPU sessions immediately to stop Compute Units billing.",
+      "risk": "destructive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_name": { "type": "string" },
+          "stop_all": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}
