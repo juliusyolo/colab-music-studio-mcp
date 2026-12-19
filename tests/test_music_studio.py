@@ -193,7 +193,9 @@ class MusicStudioUnitTests(unittest.TestCase):
         manifest = json.loads((ROOT / "manifest.avemo.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["schemaVersion"], "1")
         self.assertEqual(manifest["slug"], "colab-music-studio")
-        self.assertEqual(manifest["version"], "1.0.0")
+        from colab_music_studio import __version__ as pkg_version
+
+        self.assertEqual(manifest["version"], pkg_version)
         self.assertLessEqual(len(manifest["summary"]), 240)
         self.assertLessEqual(len(manifest["tags"]), 10)
 

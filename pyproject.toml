@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "colab-music-studio-mcp"
-version = "1.0.0"
+version = "1.0.1"
 description = "Universal one-click MCP service to run mainstream open-source AI music generation, video-to-audio Foley/SFX, and audio stem separation models on Google Colab GPUs (MusicGen, ACE-Step v1 3.5B, Stable Audio Open, MMAudio, AudioLDM2, Demucs v4)."
 readme = "README.md"
 requires-python = ">=3.9"

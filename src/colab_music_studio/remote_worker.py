@@ -1012,6 +1012,18 @@ def _run_music(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
             _pip_install(ACE_STEP_HELPER_DEPS, keep_core=True)
             _pip_install(["git+https://github.com/ace-step/ACE-Step.git"], no_deps=True)
         import soundfile as sf  # type: ignore
+        # Compat shim for py3langid >= 0.4.0 (renamed from_pickled_model -> from_model_file)
+        try:
+            import py3langid.langid as _p3l  # type: ignore
+
+            if not hasattr(_p3l.LanguageIdentifier, "from_pickled_model"):
+                _fb = getattr(_p3l.LanguageIdentifier, "from_model_file", None) or getattr(
+                    _p3l.LanguageIdentifier, "from_modelpath", None
+                )
+                if _fb is not None:
+                    _p3l.LanguageIdentifier.from_pickled_model = _fb
+        except Exception:
+            pass
         from acestep.pipeline_ace_step import ACEStepPipeline  # type: ignore
 
         if (
@@ -1341,13 +1353,20 @@ def _run_sfx(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
                 f"Model '{model_key}' only supports text-to-SFX. Use `mmaudio-large-44k-v2` or `mmaudio-medium-44k` for Video-to-Audio."
             )
         from diffusers import AudioLDM2Pipeline  # type: ignore
+        from transformers import GPT2LMHeadModel  # type: ignore
 
         torch_dtype, dtype_label = _resolve_dtype(str(params.get("dtype") or "auto"), rt, prefer_fp16=True)
         if cache_hit:
             pipe = cache[cache_key]
         else:
             with _Heartbeat(f"loading {model_key}"):
-                pipe = AudioLDM2Pipeline.from_pretrained(repo_id, torch_dtype=torch_dtype, **tok_kw).to(device)
+                # Preload GPT2LMHeadModel explicitly: cvssp/audioldm2-large config marks GPT2Model which lacks GenerationMixin
+                lm = GPT2LMHeadModel.from_pretrained(
+                    repo_id, subfolder="language_model", torch_dtype=torch_dtype, **tok_kw
+                )
+                pipe = AudioLDM2Pipeline.from_pretrained(
+                    repo_id, language_model=lm, torch_dtype=torch_dtype, **tok_kw
+                ).to(device)
                 cache[cache_key] = pipe
 
         eff_dur = min(30.0, max(1.0, duration_seconds))
