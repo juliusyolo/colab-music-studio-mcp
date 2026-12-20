@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1",
   "slug": "colab-music-studio",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "name": "Colab Music & SFX Studio",
   "summary": "Universal MCP service for open-source AI music, video-to-audio Foley/SFX & stem separation on Google Colab GPUs: MusicGen, ACE-Step 3.5B, Stable Audio Open, MMAudio, AudioLDM2 & Demucs v4.",
   "description": "Run mainstream open-source AI Music & Song Generation, Video-to-Audio Synchronized Foley / Sound Effects, and Audio Stem Separation models on Google Colab GPUs from any environment (macOS, Linux, or Windows) with zero local cloning.\n\n### 3 Core Audio Modalities in One Unified Service\n- **Music & Song Generation (`music_generate`)**: `musicgen-small`, `musicgen-medium`, `musicgen-large`, `musicgen-stereo-medium` (32kHz stereo), `musicgen-melody` (audio melody conditioning via `ref_audio`), `ace-step-v1-3.5b` (ungated full songs with `lyrics` or `[instrumental]` up to 180s at 48kHz stereo), `stable-audio-open` (44.1kHz stereo up to 47s, gated HF token), `custom-music` — exports `.wav/.mp3/.flac/.ogg`.\n- **Video-to-Audio & SFX (`sfx_generate`)**: `audioldm2-large`, `audioldm2-music` (fast ungated SFX & ambient beds), `mmaudio-large-44k-v2`, `mmaudio-medium-44k` (synchronized Video-to-Audio Foley + Text-to-SFX at 44.1kHz with optional `mux_video=true` synced `.mp4` export), `custom-sfx`.\n- **Audio Stem Separation (`audio_separate`)**: Demucs v4 `htdemucs`, `htdemucs_ft`, `htdemucs_6s` (6 stems incl. `guitar` & `piano`), `mdx_extra` — accepts audio or video (`.wav/.mp3/.m4a/.flac/.ogg/.mp4`) and downloads all separated stems (4-stem, 6-stem, or two-stem `vocals` / `no_vocals` karaoke).\n\n### One-Time Prerequisites\n1. Install [uv](https://docs.astral.sh/uv/) (`uvx` in PATH). `google-colab-cli` is bundled automatically.\n2. Sign in to Google Colab once in a terminal: `uvx --from google-colab-cli colab --auth oauth2 sessions`.\n3. MusicGen, ACE-Step v1 3.5B, AudioLDM2, MMAudio, and Demucs v4 are ungated and work without an `HF_TOKEN` (provide `hfToken` only for `stable-audio-open` or gated custom repos).",
@@ -28,7 +28,7 @@
     "args": [
       "--quiet",
       "--from",
-      "git+https://github.com/juliusyolo/colab-music-studio-mcp@v1.0.1",
+      "git+https://github.com/juliusyolo/colab-music-studio-mcp@v1.0.2",
       "colab-music-studio-mcp"
     ],
     "env": {

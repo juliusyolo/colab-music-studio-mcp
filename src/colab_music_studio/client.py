@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -12,10 +13,12 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 from .config import MusicStudioConfig, normalize_gpu, normalize_tpu
 from .models import (
@@ -161,6 +164,94 @@ def _redact_args(args: List[str]) -> str:
 def _match_any(text: str, patterns: Tuple[str, ...]) -> bool:
     low = text.lower()
     return any(p in low for p in patterns)
+
+
+_MEDIA_EXTS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".mp4", ".mov", ".mkv", ".webm"}
+_CT_TO_EXT = {
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/flac": ".flac",
+    "audio/ogg": ".ogg",
+    "audio/mp4": ".m4a",
+    "audio/aac": ".aac",
+    "video/mp4": ".mp4",
+    "video/quicktime": ".mov",
+    "video/webm": ".webm",
+}
+
+
+def _is_remote_public_http_url(value: Optional[str]) -> bool:
+    if not value:
+        return False
+    raw = str(value).strip()
+    if not raw.lower().startswith(("http://", "https://")):
+        return False
+    host = (urllib.parse.urlparse(raw).hostname or "").lower()
+    if not host or host in {"localhost"} or host.endswith((".local", ".internal", ".localhost")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def _input_stem(src: Union[Path, str], default: str = "media") -> str:
+    if isinstance(src, str):
+        return Path(urllib.parse.urlparse(src).path).stem or default
+    return src.stem or default
+
+
+def _resolve_input_file(
+    value: Optional[str], label: str, tmpdir: Path, default_ext: str = ".wav"
+) -> Optional[Union[Path, str]]:
+    if not value or not str(value).strip():
+        return None
+    raw = str(value).strip()
+    if _is_remote_public_http_url(raw):
+        return raw
+    if raw.lower().startswith(("http://", "https://")):
+        last_exc: Optional[Exception] = None
+        data = b""
+        ctype = ""
+        for attempt in range(4):
+            req = urllib.request.Request(raw, headers={"User-Agent": "colab-music-studio/1.0.2"})
+            try:
+                with urllib.request.urlopen(req, timeout=180) as resp:
+                    data = resp.read()
+                    ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 3:
+                    time.sleep(1.5 * (attempt + 1))
+        if last_exc is not None:
+            raise ColabMusicError(f"Failed to download {label} URL: {last_exc}") from last_exc
+        if not data:
+            raise ColabMusicError(f"Downloaded {label} URL is empty.")
+        url_path = Path(urllib.parse.urlparse(raw).path)
+        ext = url_path.suffix.lower()
+        if ext not in _MEDIA_EXTS:
+            ext = _CT_TO_EXT.get(ctype, default_ext)
+        stem = _sanitize_slug(url_path.stem or label, 20)
+        dest = tmpdir / f"{stem}{ext}"
+        dest.write_bytes(data)
+        return dest
+    p = Path(os.path.expanduser(raw)).resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"{label} not found: {p}")
+    return p
 
 
 def _normalize_audio_ext(output_format: Optional[str], *, allow_ogg: bool = True) -> str:
@@ -561,7 +652,7 @@ class ColabMusicClient:
                 timeout=90,
             )
         if need_up:
-            self._run_colab(["upload", "-s", name, str(wp), f"{self.config.remote_root}/worker.py"], timeout=120)
+            self._run_colab(["upload", "-s", name, str(wp), f"{self.config.remote_root}/worker.py"], timeout=120, retry_transient=True)
             st["remote_root"] = self.config.remote_root
             st["worker_sha256"] = whash
             st["synced_at"] = time.time()
@@ -712,7 +803,7 @@ class ColabMusicClient:
         model: str,
         merged: Dict[str, Any],
         allow_auto: bool,
-        local_uploads: List[Tuple[str, Path]],
+        local_uploads: List[Tuple[str, Union[Path, str]]],
         job_builder: Any,
     ) -> Tuple[Dict[str, Any], bool]:
         recreated = False
@@ -739,9 +830,12 @@ class ColabMusicClient:
                     self._ensure_worker(name, force=False)
                 uploaded_map: Dict[str, str] = {}
                 for key, local_p in local_uploads:
-                    r_path = f"{self.config.remote_root}/inputs/{key}_{uuid.uuid4().hex[:8]}{local_p.suffix or '.bin'}"
-                    self._run_colab(["upload", "-s", name, str(local_p), r_path], timeout=240, retry_transient=True)
-                    uploaded_map[key] = r_path
+                    if isinstance(local_p, str):
+                        uploaded_map[key] = local_p
+                    else:
+                        r_path = f"{self.config.remote_root}/inputs/{key}_{uuid.uuid4().hex[:8]}{local_p.suffix or '.bin'}"
+                        self._run_colab(["upload", "-s", name, str(local_p), r_path], timeout=240, retry_transient=True)
+                        uploaded_map[key] = r_path
                 job_payload = job_builder(uploaded_map)
                 remote_res = self._execute_worker(name, job_payload, wall_timeout=self.config.job_wall_timeout)
                 break
@@ -797,12 +891,6 @@ class ColabMusicClient:
             if model is not None
             else self.config.default_music_model
         )
-        uploads: List[Tuple[str, Path]] = []
-        if ref_audio:
-            rp = Path(os.path.expanduser(ref_audio)).resolve()
-            if not rp.is_file():
-                raise FileNotFoundError(f"Reference audio not found: {rp}")
-            uploads.append(("ref_audio", rp))
 
         name = session_name or self.config.session_name
         cgpu = normalize_gpu(gpu) if gpu is not None else self.config.gpu
@@ -828,37 +916,42 @@ class ColabMusicClient:
 
         remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
         t0 = time.time()
-        with self._session_lock(name):
-            remote_res, recreated = self._run_remote_with_heal(
-                name=name,
-                gpu=cgpu,
-                model=cmodel,
-                merged=merged,
-                allow_auto=allow_auto,
-                local_uploads=uploads,
-                job_builder=lambda up: {
-                    "action": "music_generate",
-                    "job_id": jid,
-                    "model": cmodel,
-                    "prompt": prompt,
-                    "ref_audio_path": up.get("ref_audio"),
-                    "output_path": remote_out,
-                    "params": merged,
-                    "reload_model": reload_model,
-                },
-            )
-            remote_actual = str(remote_res["output_path"])
-            actual_ext = Path(remote_actual).suffix or ext
-            local_name = str(Path(safe_name).with_suffix(actual_ext))
-            local_out = out_dir / local_name
-            self._run_colab(
-                ["download", "-s", name, remote_actual, str(local_out)],
-                timeout=240,
-                retry_transient=True,
-            )
-            if stop_after:
-                self._run_colab(["stop", "-s", name], check=False, timeout=60)
-                self._clear_sync(name)
+        with tempfile.TemporaryDirectory(prefix="colab_music_in_") as in_tmp:
+            uploads: List[Tuple[str, Union[Path, str]]] = []
+            rp = _resolve_input_file(ref_audio, "Reference audio", Path(in_tmp), default_ext=".wav")
+            if rp is not None:
+                uploads.append(("ref_audio", rp))
+            with self._session_lock(name):
+                remote_res, recreated = self._run_remote_with_heal(
+                    name=name,
+                    gpu=cgpu,
+                    model=cmodel,
+                    merged=merged,
+                    allow_auto=allow_auto,
+                    local_uploads=uploads,
+                    job_builder=lambda up: {
+                        "action": "music_generate",
+                        "job_id": jid,
+                        "model": cmodel,
+                        "prompt": prompt,
+                        "ref_audio_path": up.get("ref_audio"),
+                        "output_path": remote_out,
+                        "params": merged,
+                        "reload_model": reload_model,
+                    },
+                )
+                remote_actual = str(remote_res["output_path"])
+                actual_ext = Path(remote_actual).suffix or ext
+                local_name = str(Path(safe_name).with_suffix(actual_ext))
+                local_out = out_dir / local_name
+                self._run_colab(
+                    ["download", "-s", name, remote_actual, str(local_out)],
+                    timeout=240,
+                    retry_transient=True,
+                )
+                if stop_after:
+                    self._run_colab(["stop", "-s", name], check=False, timeout=60)
+                    self._clear_sync(name)
 
         return {
             "ok": True,
@@ -906,20 +999,12 @@ class ColabMusicClient:
         if not clean_prompt and not video_path:
             raise ValueError("Provide at least `prompt` or `video_path` for `sfx_generate`.")
 
-        uploads: List[Tuple[str, Path]] = []
-        vid_src: Optional[Path] = None
-        if video_path:
-            vid_src = Path(os.path.expanduser(video_path)).resolve()
-            if not vid_src.is_file():
-                raise FileNotFoundError(f"Input video file not found: {vid_src}")
-            uploads.append(("video", vid_src))
-
         if model is not None:
             cmodel = normalize_music_model(model, expected_task="sfx")
         else:
-            cmodel = DEFAULT_V2A_MODEL if vid_src is not None else self.config.default_sfx_model
+            cmodel = DEFAULT_V2A_MODEL if video_path else self.config.default_sfx_model
 
-        if vid_src is not None and MUSIC_MODELS[cmodel].backend not in {"mmaudio", "demo"}:
+        if video_path and MUSIC_MODELS[cmodel].backend not in {"mmaudio", "demo"}:
             raise ValueError(
                 f"Model '{cmodel}' does not support Video-to-Audio (`video_path`). "
                 "Use `mmaudio-large-44k-v2` or `mmaudio-medium-44k` for synchronized Video-to-Audio Foley."
@@ -935,68 +1020,73 @@ class ColabMusicClient:
         if params:
             merged.update(params)
 
-        want_mux = bool(merged.get("mux_video", True)) if vid_src is not None else False
+        want_mux = bool(merged.get("mux_video", True)) if video_path else False
         merged["mux_video"] = want_mux
 
         ext = _normalize_audio_ext(merged.get("output_format"), allow_ogg=True)
         jid = uuid.uuid4().hex[:10]
         ts = time.strftime("%Y%m%d_%H%M%S")
-        slug_src = vid_src.stem if vid_src else clean_prompt
-        if output_name:
-            safe_name = os.path.basename(output_name.strip())
-            if safe_name in {"", ".", ".."}:
-                raise ValueError(f"Invalid output_name: '{output_name}'")
-            if not os.path.splitext(safe_name)[1]:
-                safe_name += ext
-        else:
-            safe_name = f"sfx_{_sanitize_slug(cmodel, 18)}_{ts}_{_sanitize_slug(slug_src, 18)}_{jid}{ext}"
-
-        remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
-        mux_base = Path(safe_name).stem
-        remote_mux_out = f"{self.config.remote_root}/outputs/{mux_base}_muxed.mp4" if want_mux else None
-
         t0 = time.time()
-        with self._session_lock(name):
-            remote_res, recreated = self._run_remote_with_heal(
-                name=name,
-                gpu=cgpu,
-                model=cmodel,
-                merged=merged,
-                allow_auto=allow_auto,
-                local_uploads=uploads,
-                job_builder=lambda up: {
-                    "action": "sfx_generate",
-                    "job_id": jid,
-                    "model": cmodel,
-                    "prompt": clean_prompt,
-                    "video_path": up.get("video"),
-                    "output_path": remote_out,
-                    "muxed_video_path": remote_mux_out,
-                    "params": merged,
-                    "reload_model": reload_model,
-                },
-            )
-            remote_actual = str(remote_res["output_path"])
-            actual_ext = Path(remote_actual).suffix or ext
-            local_out = out_dir / str(Path(safe_name).with_suffix(actual_ext))
-            self._run_colab(
-                ["download", "-s", name, remote_actual, str(local_out)],
-                timeout=240,
-                retry_transient=True,
-            )
+        with tempfile.TemporaryDirectory(prefix="colab_music_in_") as in_tmp:
+            uploads: List[Tuple[str, Union[Path, str]]] = []
+            vid_src = _resolve_input_file(video_path, "Input video file", Path(in_tmp), default_ext=".mp4")
+            if vid_src is not None:
+                uploads.append(("video", vid_src))
+            slug_src = _input_stem(vid_src, "video") if vid_src else clean_prompt
+            if output_name:
+                safe_name = os.path.basename(output_name.strip())
+                if safe_name in {"", ".", ".."}:
+                    raise ValueError(f"Invalid output_name: '{output_name}'")
+                if not os.path.splitext(safe_name)[1]:
+                    safe_name += ext
+            else:
+                safe_name = f"sfx_{_sanitize_slug(cmodel, 18)}_{ts}_{_sanitize_slug(slug_src, 18)}_{jid}{ext}"
 
-            local_mux: Optional[Path] = None
-            if remote_res.get("muxed_video_path"):
-                local_mux = out_dir / f"{mux_base}_muxed.mp4"
+            remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
+            mux_base = Path(safe_name).stem
+            remote_mux_out = f"{self.config.remote_root}/outputs/{mux_base}_muxed.mp4" if want_mux else None
+
+            with self._session_lock(name):
+                remote_res, recreated = self._run_remote_with_heal(
+                    name=name,
+                    gpu=cgpu,
+                    model=cmodel,
+                    merged=merged,
+                    allow_auto=allow_auto,
+                    local_uploads=uploads,
+                    job_builder=lambda up: {
+                        "action": "sfx_generate",
+                        "job_id": jid,
+                        "model": cmodel,
+                        "prompt": clean_prompt,
+                        "video_path": up.get("video"),
+                        "output_path": remote_out,
+                        "muxed_video_path": remote_mux_out,
+                        "params": merged,
+                        "reload_model": reload_model,
+                    },
+                )
+                remote_actual = str(remote_res["output_path"])
+                actual_ext = Path(remote_actual).suffix or ext
+                local_out = out_dir / str(Path(safe_name).with_suffix(actual_ext))
                 self._run_colab(
-                    ["download", "-s", name, str(remote_res["muxed_video_path"]), str(local_mux)],
+                    ["download", "-s", name, remote_actual, str(local_out)],
                     timeout=240,
                     retry_transient=True,
                 )
 
-            if stop_after:
-                self._run_colab(["stop", "-s", name], check=False, timeout=60)
-                self._clear_sync(name)
+                local_mux: Optional[Path] = None
+                if remote_res.get("muxed_video_path"):
+                    local_mux = out_dir / f"{mux_base}_muxed.mp4"
+                    self._run_colab(
+                        ["download", "-s", name, str(remote_res["muxed_video_path"]), str(local_mux)],
+                        timeout=240,
+                        retry_transient=True,
+                    )
+
+                if stop_after:
+                    self._run_colab(["stop", "-s", name], check=False, timeout=60)
+                    self._clear_sync(name)
 
         out: Dict[str, Any] = {
             "ok": True,
@@ -1045,10 +1135,6 @@ class ColabMusicClient:
         auto_start: Optional[bool] = None,
         stop_after: bool = False,
     ) -> Dict[str, Any]:
-        src = Path(os.path.expanduser(audio_path)).resolve()
-        if not src.is_file():
-            raise FileNotFoundError(f"Input audio/video file not found: {src}")
-
         cmodel = (
             normalize_music_model(model, expected_task="separate")
             if model is not None
@@ -1067,57 +1153,60 @@ class ColabMusicClient:
         ext = _normalize_audio_ext(merged.get("output_format"), allow_ogg=False)
         jid = uuid.uuid4().hex[:10]
         ts = time.strftime("%Y%m%d_%H%M%S")
-        if output_name:
-            safe_base = os.path.splitext(os.path.basename(output_name.strip()))[0]
-            if safe_base in {"", ".", ".."}:
-                raise ValueError(f"Invalid output_name: '{output_name}'")
-        else:
-            safe_base = f"sep_{_sanitize_slug(cmodel, 14)}_{ts}_{_sanitize_slug(src.stem, 18)}_{jid}"
-
-        remote_sep_dir = f"{self.config.remote_root}/outputs/{safe_base}"
         t0 = time.time()
-        with self._session_lock(name):
-            remote_res, recreated = self._run_remote_with_heal(
-                name=name,
-                gpu=cgpu,
-                model=cmodel,
-                merged=merged,
-                allow_auto=allow_auto,
-                local_uploads=[("audio", src)],
-                job_builder=lambda up: {
-                    "action": "audio_separate",
-                    "job_id": jid,
-                    "model": cmodel,
-                    "audio_path": up["audio"],
-                    "output_dir": remote_sep_dir,
-                    "output_prefix": safe_base,
-                    "params": merged,
-                    "reload_model": reload_model,
-                },
-            )
-            remote_stems_map: Dict[str, str] = dict(remote_res.get("stems_map") or {})
-            if not remote_stems_map:
-                raise ColabMusicError("Remote stem separation returned no stems.")
+        with tempfile.TemporaryDirectory(prefix="colab_music_in_") as in_tmp:
+            src = _resolve_input_file(audio_path, "Input audio/video file", Path(in_tmp), default_ext=".wav")
+            assert src is not None
+            if output_name:
+                safe_base = os.path.splitext(os.path.basename(output_name.strip()))[0]
+                if safe_base in {"", ".", ".."}:
+                    raise ValueError(f"Invalid output_name: '{output_name}'")
+            else:
+                safe_base = f"sep_{_sanitize_slug(cmodel, 14)}_{ts}_{_sanitize_slug(_input_stem(src, 'audio'), 18)}_{jid}"
 
-            local_stems_map: Dict[str, str] = {}
-            local_output_paths: List[str] = []
-            total_bytes = 0
-            for stem_name, remote_stem_path in remote_stems_map.items():
-                stem_ext = Path(str(remote_stem_path)).suffix or ext
-                local_stem = out_dir / f"{safe_base}_{stem_name}{stem_ext}"
-                self._run_colab(
-                    ["download", "-s", name, str(remote_stem_path), str(local_stem)],
-                    timeout=240,
-                    retry_transient=True,
+            remote_sep_dir = f"{self.config.remote_root}/outputs/{safe_base}"
+            with self._session_lock(name):
+                remote_res, recreated = self._run_remote_with_heal(
+                    name=name,
+                    gpu=cgpu,
+                    model=cmodel,
+                    merged=merged,
+                    allow_auto=allow_auto,
+                    local_uploads=[("audio", src)],
+                    job_builder=lambda up: {
+                        "action": "audio_separate",
+                        "job_id": jid,
+                        "model": cmodel,
+                        "audio_path": up["audio"],
+                        "output_dir": remote_sep_dir,
+                        "output_prefix": safe_base,
+                        "params": merged,
+                        "reload_model": reload_model,
+                    },
                 )
-                local_stems_map[stem_name] = str(local_stem)
-                local_output_paths.append(str(local_stem))
-                if local_stem.is_file():
-                    total_bytes += local_stem.stat().st_size
+                remote_stems_map: Dict[str, str] = dict(remote_res.get("stems_map") or {})
+                if not remote_stems_map:
+                    raise ColabMusicError("Remote stem separation returned no stems.")
 
-            if stop_after:
-                self._run_colab(["stop", "-s", name], check=False, timeout=60)
-                self._clear_sync(name)
+                local_stems_map: Dict[str, str] = {}
+                local_output_paths: List[str] = []
+                total_bytes = 0
+                for stem_name, remote_stem_path in remote_stems_map.items():
+                    stem_ext = Path(str(remote_stem_path)).suffix or ext
+                    local_stem = out_dir / f"{safe_base}_{stem_name}{stem_ext}"
+                    self._run_colab(
+                        ["download", "-s", name, str(remote_stem_path), str(local_stem)],
+                        timeout=240,
+                        retry_transient=True,
+                    )
+                    local_stems_map[stem_name] = str(local_stem)
+                    local_output_paths.append(str(local_stem))
+                    if local_stem.is_file():
+                        total_bytes += local_stem.stat().st_size
+
+                if stop_after:
+                    self._run_colab(["stop", "-s", name], check=False, timeout=60)
+                    self._clear_sync(name)
 
         primary_path = local_stems_map.get("vocals") or (local_output_paths[0] if local_output_paths else None)
         return {
